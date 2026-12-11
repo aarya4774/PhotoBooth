@@ -5,7 +5,10 @@
   "scripts": {
     "dev": "tsx watch server.ts --dev",
     "build": "next build && tsc --project tsconfig.server.json",
+    "build:web": "next build",
+    "build:realtime": "tsc --project tsconfig.server.json",
     "start": "node dist-server/server.js",
+    "start:realtime": "node dist-server/src/server/realtimeServer.js",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts"

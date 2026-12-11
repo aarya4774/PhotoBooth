@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { registerAuthenticatedRoomMember } from "@/lib/memories/service";
+import { getRealtimeServerUrl } from "@/lib/realtimeConfig";
 import { getRoomStore } from "@/server/roomStore";
 
 export async function POST(
@@ -15,10 +16,31 @@ export async function POST(
   try {
     const { roomId } = await context.params;
     const body = (await req.json()) as { inviteToken?: string };
-    const store = getRoomStore();
-    const check = store.validateInvite(roomId, body.inviteToken);
-    if (!check.ok) {
-      return NextResponse.json({ error: check.error }, { status: check.code });
+
+    const realtimeUrl = getRealtimeServerUrl();
+    if (realtimeUrl) {
+      const upstream = await fetch(
+        `${realtimeUrl}/api/rooms/${encodeURIComponent(roomId)}/validate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ inviteToken: body.inviteToken ?? "" }),
+          cache: "no-store",
+        }
+      );
+      if (!upstream.ok) {
+        const errBody = await upstream.json().catch(() => ({}));
+        return NextResponse.json(
+          { error: errBody.error || "Invalid room invitation." },
+          { status: upstream.status }
+        );
+      }
+    } else {
+      const store = getRoomStore();
+      const check = store.validateInvite(roomId, body.inviteToken);
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.code });
+      }
     }
 
     await registerAuthenticatedRoomMember(roomId, user.id);

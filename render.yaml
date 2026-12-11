@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: together-booth-realtime
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build:realtime
+    startCommand: npm run start:realtime
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: NEXT_PUBLIC_APP_URL
+        sync: false

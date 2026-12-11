@@ -400,9 +400,21 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
           ? window.sessionStorage.getItem(tabKey) || undefined
           : undefined;
 
-      const sock = io({
+      const realtimeUrl = process.env.NEXT_PUBLIC_REALTIME_URL?.trim() || undefined;
+      const sock = io(realtimeUrl, {
         path: "/socket.io",
         transports: ["websocket", "polling"],
+        withCredentials: Boolean(realtimeUrl),
+      });
+
+      sock.on("connect_error", () => {
+        setJoining(false);
+        setJoinError(
+          realtimeUrl
+            ? `Unable to connect to the live booth server at ${realtimeUrl}. Check that the realtime server is running.`
+            : "Unable to connect to the live Socket.IO server. On Vercel, configure NEXT_PUBLIC_REALTIME_URL."
+        );
+        sock.disconnect();
       });
 
       sock.on("connect", () => {

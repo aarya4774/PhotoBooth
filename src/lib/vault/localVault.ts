@@ -62,6 +62,11 @@ function serializeWrite<T>(task: () => Promise<T>): Promise<T> {
 }
 
 async function ensureVaultDir() {
+  if (process.env.VERCEL === "1") {
+    throw new Error(
+      "Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in Vercel Environment Variables."
+    );
+  }
   await fs.mkdir(FILES_DIR, { recursive: true });
 }
 
