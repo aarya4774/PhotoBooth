@@ -1,0 +1,8 @@
+node_modules/
+.next/
+dist-server/
+.env
+.env.local
+.local-vault/
+*.tsbuildinfo
+next-env.d.ts
