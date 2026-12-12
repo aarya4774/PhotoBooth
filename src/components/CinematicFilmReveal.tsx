@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
 import {
   BookmarkCheck,
@@ -20,11 +20,13 @@ type RevealStage = "developing" | "emerging" | "revealed" | "interactive";
 
 interface CinematicFilmRevealProps {
   stripDataUrl: string;
+  renderError?: string | null;
   customization: StripCustomization;
   saving: boolean;
   savedMemoryId: string | null;
   hasPartner: boolean;
   pendingRetake: boolean;
+  onRetryRender?: () => void;
   onSaveMemory: () => void;
   onDownload: () => void;
   onRetake: () => void;
@@ -35,11 +37,13 @@ interface CinematicFilmRevealProps {
 
 export function CinematicFilmReveal({
   stripDataUrl,
+  renderError,
   customization,
   saving,
   savedMemoryId,
   hasPartner,
   pendingRetake,
+  onRetryRender,
   onSaveMemory,
   onDownload,
   onRetake,
@@ -51,10 +55,10 @@ export function CinematicFilmReveal({
   const [stage, setStage] = useState<RevealStage>(
     prefersReducedMotion ? "interactive" : "developing"
   );
+  const [sequenceStarted, setSequenceStarted] = useState(false);
   const [flipped, setFlipped] = useState(false);
   const [manualTilt, setManualTilt] = useState(0);
   const [sharedCopied, setSharedCopied] = useState(false);
-  const hasPlayedSequenceRef = useRef(false);
 
   // Drag motion values for shadow & tilt feedback
   const dragX = useMotionValue(0);
@@ -66,8 +70,14 @@ export function CinematicFilmReveal({
       setStage("interactive");
       return;
     }
-    if (hasPlayedSequenceRef.current || !stripDataUrl) return;
-    hasPlayedSequenceRef.current = true;
+    if (stripDataUrl && !sequenceStarted) {
+      setSequenceStarted(true);
+    }
+  }, [prefersReducedMotion, sequenceStarted, stripDataUrl]);
+
+  // Separate timer effect from stripDataUrl updates so incoming snapshots never cancel emergence timers
+  useEffect(() => {
+    if (prefersReducedMotion || !sequenceStarted) return;
 
     boothAudio.playPrinterMechanism(4.2);
 
@@ -90,7 +100,7 @@ export function CinematicFilmReveal({
       clearTimeout(t2);
       clearTimeout(t3);
     };
-  }, [prefersReducedMotion, stripDataUrl]);
+  }, [prefersReducedMotion, sequenceStarted]);
 
   const handleShare = async () => {
     try {
@@ -141,11 +151,20 @@ export function CinematicFilmReveal({
           className="mb-6 text-center"
         >
           <p className="text-xl font-light tracking-tight text-graphite sm:text-2xl">
-            Your memories are developing...
+            {renderError ? "Film printer paused" : "Your memories are developing..."}
           </p>
           <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.22em] text-muted-brown">
-            Preparing physical print
+            {renderError ? renderError : "Preparing physical print"}
           </p>
+          {renderError && onRetryRender && (
+            <button
+              type="button"
+              onClick={onRetryRender}
+              className="mt-3 rounded-full bg-graphite px-4 py-1.5 text-xs font-medium text-ivory"
+            >
+              Retry Print
+            </button>
+          )}
         </motion.div>
       )}
 

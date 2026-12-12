@@ -164,7 +164,17 @@ function ensureRoomSnapshot(row: SupabaseRoomRow): RoomSnapshot {
   };
 }
 
-type VersionedRoomSnapshot = RoomSnapshot & { _rev?: number };
+type ScheduledShotMeta = {
+  seq: string;
+  shotIndex: number;
+  serverCaptureAt: number;
+  posePrompt: string;
+};
+
+type VersionedRoomSnapshot = RoomSnapshot & {
+  _rev?: number;
+  _scheduled?: ScheduledShotMeta | null;
+};
 
 async function saveRoomSnapshotCas(
   roomId: string,
@@ -332,14 +342,23 @@ export async function getSupabaseRoomSummary(
 export async function getSupabaseRoomSnapshot(
   roomId: string,
   inviteToken: string | null | undefined,
-  participantId: string | null | undefined
-): Promise<{ ok: true; snapshot: RoomSnapshot } | { ok: false; code: number; error: string }> {
+  participantId: string | null | undefined,
+  sinceRev?: number
+): Promise<
+  | { ok: true; unchanged: true; rev: number }
+  | { ok: true; unchanged?: false; snapshot: VersionedRoomSnapshot }
+  | { ok: false; code: number; error: string }
+> {
   const row = await fetchRoomRow(roomId);
   const check = validateRoomRow(row, inviteToken);
   if (!check.ok) return check;
-  const snap = ensureRoomSnapshot(check.row);
+  const snap = ensureRoomSnapshot(check.row) as VersionedRoomSnapshot;
   if (!participantId || !findParticipantRole(snap, participantId)) {
     return { ok: false, code: 403, error: "Not an authorized room participant." };
+  }
+  const rev = typeof snap._rev === "number" ? snap._rev : 0;
+  if (typeof sinceRev === "number" && Number.isFinite(sinceRev) && rev > 0 && rev === sinceRev) {
+    return { ok: true, unchanged: true, rev };
   }
   return { ok: true, snapshot: snap };
 }
@@ -540,9 +559,17 @@ export async function applySupabaseRoomAction(input: {
         capturedAt: Date.now(),
       };
       const serverCaptureAt = Date.now() + 3800;
+      const seq = `${shotIndex}:${serverCaptureAt}:${crypto.randomUUID().slice(0, 6)}`;
+      snap._scheduled = {
+        seq,
+        shotIndex,
+        serverCaptureAt,
+        posePrompt,
+      };
       events.push({
         event: "capture:scheduled",
         payload: {
+          seq,
           shotIndex,
           serverCaptureAt,
           countdownSeconds: 3,
@@ -666,6 +693,7 @@ export async function applySupabaseRoomAction(input: {
         if (targetShot === -1) {
           snap.shots = [null, null, null, null];
           snap.currentShotIndex = 0;
+          snap._scheduled = null;
           snap.status = "cameras_connected";
           if (snap.participants.host) snap.participants.host.ready = false;
           if (snap.participants.guest) snap.participants.guest.ready = false;
@@ -763,6 +791,7 @@ export async function saveSupabaseShotFrame(input: {
 
       if (snap.shots.every((s) => s !== null)) {
         snap.status = "completed";
+        snap._scheduled = null;
         if (snap.participants.host) snap.participants.host.ready = false;
         if (snap.participants.guest) snap.participants.guest.ready = false;
         events.push({
@@ -791,10 +820,18 @@ export async function saveSupabaseShotFrame(input: {
             capturedAt: Date.now(),
           };
           const serverCaptureAt = Date.now() + 2400 + 3800;
+          const seq = `${nextIndex}:${serverCaptureAt}:${crypto.randomUUID().slice(0, 6)}`;
+          snap._scheduled = {
+            seq,
+            shotIndex: nextIndex,
+            serverCaptureAt,
+            posePrompt,
+          };
           events.push({
             event: "capture:scheduled",
             delayMs: 2400,
             payload: {
+              seq,
               shotIndex: nextIndex,
               serverCaptureAt,
               countdownSeconds: 3,

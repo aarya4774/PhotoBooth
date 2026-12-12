@@ -88,6 +88,8 @@ export function PhotoStripGenerator({
   });
 
   const [renderedStripUrl, setRenderedStripUrl] = useState<string>("");
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [renderNonce, setRenderNonce] = useState(0);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
 
@@ -112,21 +114,55 @@ export function PhotoStripGenerator({
       .catch(() => undefined);
   }, []);
 
+  const shotsSignature = useMemo(
+    () =>
+      shots
+        .map((s, idx) =>
+          s
+            ? `${idx}:${s.capturedAt}:${s.hostFrameDataUrl?.length ?? 0}:${
+                s.guestFrameDataUrl?.length ?? 0
+              }:${s.hostFilterId}:${s.guestFilterId}`
+            : `${idx}:empty`
+        )
+        .join("|"),
+    [shots]
+  );
+
   useEffect(() => {
     let cancelled = false;
-    const timer = setTimeout(() => {
-      renderPhotoboothStrip(shots, customization)
-        .then((url) => {
-          if (!cancelled) setRenderedStripUrl(url);
-        })
-        .catch(() => undefined);
+    setRenderError(null);
+    const timer = setTimeout(async () => {
+      try {
+        const url = await renderPhotoboothStrip(shots, customization);
+        if (!cancelled) {
+          if (url) setRenderedStripUrl(url);
+          else setRenderError("Unable to compose photo strip on this device.");
+        }
+      } catch {
+        try {
+          const fallbackUrl = await renderPhotoboothStrip(shots, {
+            ...customization,
+            grainAmount: 0,
+          });
+          if (!cancelled && fallbackUrl) {
+            setRenderedStripUrl(fallbackUrl);
+            return;
+          }
+        } catch {
+          // handled below
+        }
+        if (!cancelled) {
+          setRenderError("Could not render photo strip. Tap Retry Print.");
+        }
+      }
     }, 60);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [shots, customization]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shotsSignature, customization, renderNonce]);
 
   const handleSelectTemplate = (templateId: StripTemplateId) => {
     const tpl = STRIP_TEMPLATES.find((t) => t.id === templateId);
@@ -331,11 +367,13 @@ export function PhotoStripGenerator({
       {/* Signature 5-Stage Cinematic Physical Film Reveal */}
       <CinematicFilmReveal
         stripDataUrl={renderedStripUrl}
+        renderError={renderError}
         customization={customization}
         saving={saving}
         savedMemoryId={savedMemoryId}
         hasPartner={hasPartner}
         pendingRetake={Boolean(pendingRetake)}
+        onRetryRender={() => setRenderNonce((n) => n + 1)}
         onSaveMemory={handleSaveClick}
         onDownload={handleDownloadStrip}
         onRetake={onRequestRetakeSession}

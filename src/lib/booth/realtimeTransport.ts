@@ -16,6 +16,19 @@ export interface BoothSocketLike {
   disconnect(): void;
 }
 
+interface ScheduledShotPayload {
+  seq?: string;
+  shotIndex: number;
+  serverCaptureAt: number;
+  countdownSeconds?: number;
+  posePrompt: string;
+}
+
+type VersionedSnapshot = RoomSnapshot & {
+  _rev?: number;
+  _scheduled?: ScheduledShotPayload | null;
+};
+
 class SupabaseBoothTransport implements BoothSocketLike {
   private listeners = new Map<string, Set<BoothListener>>();
   private channel: RealtimeChannel | null = null;
@@ -23,6 +36,12 @@ class SupabaseBoothTransport implements BoothSocketLike {
   private myRole: ParticipantRole | null = null;
   private myDisplayName = "";
   private timers: number[] = [];
+  private reconcileTimer: number | null = null;
+  private pullPromise: Promise<void> | null = null;
+  private lastRev = 0;
+  private lastStatus: RoomSnapshot["status"] | null = null;
+  private triggeredSeqs = new Set<string>();
+  private disconnected = false;
   private supabase;
 
   constructor(
@@ -66,21 +85,21 @@ class SupabaseBoothTransport implements BoothSocketLike {
     }
   }
 
-  private broadcast(event: string, payload: unknown) {
-    if (!this.channel) return;
+  private broadcast(event: string, payload: unknown): boolean {
+    if (!this.channel) return false;
     if (
       event === "room:state" ||
       event === "shot:complete" ||
       event === "session:completed"
     ) {
       try {
-        if (JSON.stringify(payload).length > 140_000) {
+        if (JSON.stringify(payload).length > 120_000) {
           void this.channel.send({
             type: "broadcast",
             event: "room:sync",
             payload: { reason: event },
           });
-          return;
+          return true;
         }
       } catch {
         // fallback to normal broadcast
@@ -91,28 +110,105 @@ class SupabaseBoothTransport implements BoothSocketLike {
       event,
       payload,
     });
+    return false;
   }
 
-  private async pullFullRoomSnapshot() {
-    if (!this.participantId) return;
-    try {
-      const res = await fetch(
-        `/api/rooms/${encodeURIComponent(this.roomId)}?invite=${encodeURIComponent(
-          this.inviteToken
-        )}&full=1&participantId=${encodeURIComponent(this.participantId)}`,
-        { cache: "no-store" }
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as { snapshot?: RoomSnapshot };
-      if (data.snapshot) {
-        this.triggerLocal("room:state", data.snapshot);
-        if (data.snapshot.status === "completed") {
-          this.triggerLocal("session:completed", { shots: data.snapshot.shots });
-        }
-      }
-    } catch {
-      // ignore transient sync fetch error
+  private emitCaptureOnce(payload: ScheduledShotPayload) {
+    if (payload.seq) {
+      if (this.triggeredSeqs.has(payload.seq)) return;
+      this.triggeredSeqs.add(payload.seq);
     }
+    this.triggerLocal("capture:scheduled", {
+      shotIndex: payload.shotIndex,
+      serverCaptureAt: payload.serverCaptureAt,
+      countdownSeconds: payload.countdownSeconds ?? 3,
+      posePrompt: payload.posePrompt,
+    });
+  }
+
+  private applyIncomingSnapshot(raw: RoomSnapshot, fromReconcile = false) {
+    const snap = raw as VersionedSnapshot;
+    const rev = typeof snap._rev === "number" ? snap._rev : 0;
+    if (rev > 0 && this.lastRev > 0 && rev < this.lastRev) {
+      return;
+    }
+
+    const revChanged = rev === 0 || rev !== this.lastRev;
+    if (rev > this.lastRev) this.lastRev = rev;
+
+    const prevStatus = this.lastStatus;
+    this.lastStatus = snap.status;
+
+    if (revChanged) {
+      this.triggerLocal("room:state", snap);
+      if (snap.status === "completed" && prevStatus !== "completed") {
+        this.triggerLocal("session:completed", { shots: snap.shots });
+      }
+    }
+
+    // Reconcile missed capture:scheduled broadcasts if the scheduled countdown is already active
+    if (
+      fromReconcile &&
+      snap.status === "shooting" &&
+      snap._scheduled &&
+      snap._scheduled.serverCaptureAt - Date.now() <= 4200 &&
+      snap._scheduled.serverCaptureAt - Date.now() > -1200
+    ) {
+      this.emitCaptureOnce(snap._scheduled);
+    }
+
+    if (prevStatus !== snap.status) {
+      this.scheduleReconcileLoop();
+    }
+  }
+
+  private scheduleReconcileLoop() {
+    if (this.disconnected || !this.participantId) return;
+    if (this.reconcileTimer !== null) {
+      clearInterval(this.reconcileTimer);
+      this.reconcileTimer = null;
+    }
+    const intervalMs =
+      this.lastStatus === "shooting" || this.lastStatus === "ready"
+        ? 1600
+        : this.lastStatus === "completed"
+        ? 6000
+        : 3200;
+
+    this.reconcileTimer = window.setInterval(() => {
+      void this.pullFullRoomSnapshot(true);
+    }, intervalMs);
+  }
+
+  private async pullFullRoomSnapshot(checkRev = false) {
+    if (!this.participantId || this.disconnected) return;
+    if (this.pullPromise) return this.pullPromise;
+
+    this.pullPromise = (async () => {
+      try {
+        const revParam =
+          checkRev && this.lastRev > 0 ? `&sinceRev=${this.lastRev}` : "";
+        const res = await fetch(
+          `/api/rooms/${encodeURIComponent(this.roomId)}?invite=${encodeURIComponent(
+            this.inviteToken
+          )}&full=1&participantId=${encodeURIComponent(this.participantId)}${revParam}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          unchanged?: boolean;
+          snapshot?: RoomSnapshot;
+        };
+        if (data.unchanged || !data.snapshot) return;
+        this.applyIncomingSnapshot(data.snapshot, checkRev);
+      } catch {
+        // ignore transient sync fetch error
+      } finally {
+        this.pullPromise = null;
+      }
+    })();
+
+    return this.pullPromise;
   }
 
   // Connect only after BoothRoom has attached all listeners so no handshake event is missed
@@ -223,9 +319,7 @@ class SupabaseBoothTransport implements BoothSocketLike {
       this.channel = ch;
 
       const forwardEvents = [
-        "room:state",
         "webrtc:signal",
-        "capture:scheduled",
         "shot:complete",
         "session:completed",
         "session:reset",
@@ -235,6 +329,18 @@ class SupabaseBoothTransport implements BoothSocketLike {
         "partner:left",
       ];
 
+      ch.on("broadcast", { event: "room:state" }, (msg) => {
+        if (msg.payload) {
+          this.applyIncomingSnapshot(msg.payload as RoomSnapshot);
+        }
+      });
+
+      ch.on("broadcast", { event: "capture:scheduled" }, (msg) => {
+        if (msg.payload) {
+          this.emitCaptureOnce(msg.payload as ScheduledShotPayload);
+        }
+      });
+
       for (const evt of forwardEvents) {
         ch.on("broadcast", { event: evt }, (msg) => {
           this.triggerLocal(evt, msg.payload);
@@ -242,7 +348,7 @@ class SupabaseBoothTransport implements BoothSocketLike {
       }
 
       ch.on("broadcast", { event: "room:sync" }, () => {
-        void this.pullFullRoomSnapshot();
+        void this.pullFullRoomSnapshot(false);
       });
 
       ch.on("presence", { event: "leave" }, () => {
@@ -250,17 +356,33 @@ class SupabaseBoothTransport implements BoothSocketLike {
       });
 
       await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const safety = window.setTimeout(finish, 3500);
         ch.subscribe((status) => {
           if (status === "SUBSCRIBED") {
+            clearTimeout(safety);
             void ch.track({
               participantId: this.participantId,
               role: this.myRole,
               onlineAt: Date.now(),
             });
-            resolve();
+            finish();
+          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            clearTimeout(safety);
+            finish();
           }
         });
       });
+
+      const snap = json.snapshot as VersionedSnapshot;
+      this.lastRev = typeof snap._rev === "number" ? snap._rev : 0;
+      this.lastStatus = snap.status;
+      this.scheduleReconcileLoop();
 
       this.broadcast("room:state", json.snapshot);
       ack?.(json);
@@ -273,12 +395,23 @@ class SupabaseBoothTransport implements BoothSocketLike {
     snapshot: RoomSnapshot,
     events: { event: string; payload: unknown; delayMs?: number }[]
   ) {
-    this.triggerLocal("room:state", snapshot);
-    this.broadcast("room:state", snapshot);
+    this.applyIncomingSnapshot(snapshot);
+    const alreadySyncedViaHttpPull = this.broadcast("room:state", snapshot);
 
     for (const item of events) {
       const send = () => {
+        if (item.event === "capture:scheduled") {
+          this.emitCaptureOnce(item.payload as ScheduledShotPayload);
+          this.broadcast(item.event, item.payload);
+          return;
+        }
         this.triggerLocal(item.event, item.payload);
+        if (
+          alreadySyncedViaHttpPull &&
+          (item.event === "shot:complete" || item.event === "session:completed")
+        ) {
+          return;
+        }
         this.broadcast(item.event, item.payload);
       };
       if (item.delayMs && item.delayMs > 0) {
@@ -291,55 +424,72 @@ class SupabaseBoothTransport implements BoothSocketLike {
   }
 
   private async handleAction(action: string, payload: Record<string, unknown>) {
-    if (!this.participantId) return;
-    try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(this.roomId)}/action`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          inviteToken: this.inviteToken,
-          participantId: this.participantId,
-          action,
-          payload,
-        }),
-      });
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        snapshot: RoomSnapshot;
-        events: { event: string; payload: unknown; delayMs?: number }[];
-      };
-      this.dispatchServerEvents(json.snapshot, json.events ?? []);
-    } catch {
-      // ignore transient network error
+    if (!this.participantId || this.disconnected) return;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const res = await fetch(`/api/rooms/${encodeURIComponent(this.roomId)}/action`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inviteToken: this.inviteToken,
+            participantId: this.participantId,
+            action,
+            payload,
+          }),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as {
+            snapshot: RoomSnapshot;
+            events: { event: string; payload: unknown; delayMs?: number }[];
+          };
+          this.dispatchServerEvents(json.snapshot, json.events ?? []);
+          return;
+        }
+        if (res.status !== 409 && res.status < 500) return;
+      } catch {
+        // retry on transient network error
+      }
+      await new Promise((r) => setTimeout(r, 120 + attempt * 180));
     }
   }
 
   private async handleShotCaptured(payload: Record<string, unknown>) {
-    if (!this.participantId) return;
-    try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(this.roomId)}/shot`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          inviteToken: this.inviteToken,
-          participantId: this.participantId,
-          shotIndex: payload.shotIndex,
-          dataUrl: payload.dataUrl,
-          filterId: payload.filterId,
-        }),
-      });
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        snapshot: RoomSnapshot;
-        events: { event: string; payload: unknown; delayMs?: number }[];
-      };
-      this.dispatchServerEvents(json.snapshot, json.events ?? []);
-    } catch {
-      // ignore
+    if (!this.participantId || this.disconnected) return;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        const res = await fetch(`/api/rooms/${encodeURIComponent(this.roomId)}/shot`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inviteToken: this.inviteToken,
+            participantId: this.participantId,
+            shotIndex: payload.shotIndex,
+            dataUrl: payload.dataUrl,
+            filterId: payload.filterId,
+          }),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as {
+            snapshot: RoomSnapshot;
+            events: { event: string; payload: unknown; delayMs?: number }[];
+          };
+          this.dispatchServerEvents(json.snapshot, json.events ?? []);
+          return;
+        }
+        if (res.status !== 409 && res.status < 500) return;
+      } catch {
+        // retry on transient network error
+      }
+      await new Promise((r) => setTimeout(r, 140 + attempt * 200));
     }
   }
 
   disconnect() {
+    this.disconnected = true;
+    if (this.reconcileTimer !== null) {
+      clearInterval(this.reconcileTimer);
+      this.reconcileTimer = null;
+    }
     for (const t of this.timers) clearTimeout(t);
     this.timers = [];
     if (this.channel) {

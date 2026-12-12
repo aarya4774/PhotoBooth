@@ -7,6 +7,8 @@ import {
 } from "@/lib/supabase/roomRepo";
 import { getRoomStore } from "@/server/roomStore";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(
   req: Request,
   context: { params: Promise<{ roomId: string }> }
@@ -38,17 +40,24 @@ export async function GET(
     const full = url.searchParams.get("full") === "1";
     const participantId = url.searchParams.get("participantId") ?? "";
     if (full) {
-      const res = await getSupabaseRoomSnapshot(roomId, invite, participantId);
+      const sinceRevRaw = url.searchParams.get("sinceRev");
+      const sinceRev = sinceRevRaw ? Number(sinceRevRaw) : undefined;
+      const res = await getSupabaseRoomSnapshot(roomId, invite, participantId, sinceRev);
       if (!res.ok) {
         return NextResponse.json({ error: res.error }, { status: res.code });
       }
-      return NextResponse.json({ snapshot: res.snapshot });
+      return NextResponse.json(res, {
+        headers: { "Cache-Control": "no-store, max-age=0" },
+      });
     }
     const res = await getSupabaseRoomSummary(roomId, invite);
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: res.code });
     }
-    return NextResponse.json({ room: res.summary });
+    return NextResponse.json(
+      { room: res.summary },
+      { headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   }
 
   if (isRunningOnVercel()) {
