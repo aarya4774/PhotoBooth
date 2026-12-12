@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { registerAuthenticatedRoomMember } from "@/lib/memories/service";
 import { getRealtimeServerUrl } from "@/lib/realtimeConfig";
+import { isSupabaseAdminConfigured } from "@/lib/supabase/config";
+import { validateSupabaseInvite } from "@/lib/supabase/roomRepo";
 import { getRoomStore } from "@/server/roomStore";
 
 export async function POST(
@@ -34,6 +36,11 @@ export async function POST(
           { error: errBody.error || "Invalid room invitation." },
           { status: upstream.status }
         );
+      }
+    } else if (isSupabaseAdminConfigured()) {
+      const check = await validateSupabaseInvite(roomId, body.inviteToken);
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.code });
       }
     } else {
       const store = getRoomStore();

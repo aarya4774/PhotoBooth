@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth/session";
 import { registerAuthenticatedRoomMember } from "@/lib/memories/service";
 import { getRealtimeServerUrl, isRunningOnVercel } from "@/lib/realtimeConfig";
+import { isSupabaseAdminConfigured } from "@/lib/supabase/config";
+import { createSupabaseRoom } from "@/lib/supabase/roomRepo";
 import { getRoomStore } from "@/server/roomStore";
 
 export async function POST(req: Request) {
@@ -38,11 +40,50 @@ export async function POST(req: Request) {
       return NextResponse.json(data, { status: upstream.status });
     }
 
+    // Vercel-native mode backed by Supabase PostgreSQL + Supabase Realtime
+    if (isSupabaseAdminConfigured()) {
+      const { user } = await getAuthenticatedUser();
+      const created = await createSupabaseRoom({
+        surpriseMode: Boolean(body.surpriseMode),
+        teaserNote: body.teaserNote,
+        passcode: body.passcode,
+        ttlHours: body.ttlHours,
+        hostUserId: user?.id ?? null,
+      });
+
+      if (user) {
+        await registerAuthenticatedRoomMember(created.roomId, user.id).catch(
+          () => undefined
+        );
+      }
+
+      const boothPath = `/booth/${created.roomId}?invite=${encodeURIComponent(
+        created.inviteToken
+      )}`;
+      const surprisePath = `/invite/${created.roomId}?invite=${encodeURIComponent(
+        created.inviteToken
+      )}`;
+      const boothUrl = `${origin}${boothPath}`;
+      const surpriseUrl = `${origin}${surprisePath}`;
+
+      return NextResponse.json(
+        {
+          ...created,
+          boothPath,
+          surprisePath,
+          shareUrl: created.surpriseMode ? surpriseUrl : boothUrl,
+          boothUrl,
+          surpriseUrl,
+        },
+        { status: 201 }
+      );
+    }
+
     if (isRunningOnVercel()) {
       return NextResponse.json(
         {
           error:
-            "Realtime Socket.IO backend is not configured. Set NEXT_PUBLIC_REALTIME_URL in Vercel Environment Variables.",
+            "Connect Supabase in Vercel Project Settings (or set NEXT_PUBLIC_REALTIME_URL) to create private booths in production.",
         },
         { status: 503 }
       );

@@ -1,7 +1,12 @@
 import { createServerClient } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
-import { isSupabaseAdminConfigured, isSupabaseConfigured } from "./config";
+import {
+  getSupabasePublishableKey,
+  getSupabaseUrl,
+  isSupabaseAdminConfigured,
+  isSupabaseConfigured,
+} from "./config";
 
 export async function createSupabaseServerClient() {
   if (!isSupabaseConfigured()) {
@@ -11,8 +16,8 @@ export async function createSupabaseServerClient() {
   const cookieStore = await cookies();
 
   return createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    getSupabaseUrl(),
+    getSupabasePublishableKey(),
     {
       cookies: {
         getAll() {
@@ -44,7 +49,7 @@ export function createSupabaseAdminClient() {
   }
 
   return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    getSupabaseUrl(),
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
     {
       auth: {

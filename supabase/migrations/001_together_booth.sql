@@ -15,14 +15,17 @@ create table if not exists public.profiles (
 
 alter table public.profiles enable row level security;
 
+drop policy if exists "Users can view own profile" on public.profiles;
 create policy "Users can view own profile"
   on public.profiles for select
   using (auth.uid() = id);
 
+drop policy if exists "Users can insert own profile" on public.profiles;
 create policy "Users can insert own profile"
   on public.profiles for insert
   with check (auth.uid() = id);
 
+drop policy if exists "Users can update own profile" on public.profiles;
 create policy "Users can update own profile"
   on public.profiles for update
   using (auth.uid() = id)
@@ -36,10 +39,17 @@ create table if not exists public.rooms (
   surprise_mode boolean not null default false,
   teaser_note text not null default '',
   host_user_id uuid references auth.users (id) on delete set null,
+  host_participant_id text,
+  guest_participant_id text,
+  booth_state jsonb not null default '{}'::jsonb,
   status text not null default 'waiting',
   expires_at timestamptz not null,
   created_at timestamptz not null default now()
 );
+
+alter table public.rooms add column if not exists host_participant_id text;
+alter table public.rooms add column if not exists guest_participant_id text;
+alter table public.rooms add column if not exists booth_state jsonb not null default '{}'::jsonb;
 
 alter table public.rooms enable row level security;
 
@@ -99,28 +109,34 @@ as $$
 $$;
 
 -- Room policies: strictly visible only to verified participants
+drop policy if exists "Room members can read their rooms" on public.rooms;
 create policy "Room members can read their rooms"
   on public.rooms for select
   using (host_user_id = auth.uid() or public.is_room_member(id));
 
+drop policy if exists "Authenticated users can create rooms" on public.rooms;
 create policy "Authenticated users can create rooms"
   on public.rooms for insert
   with check (auth.uid() = host_user_id);
 
+drop policy if exists "Host can update own room" on public.rooms;
 create policy "Host can update own room"
   on public.rooms for update
   using (host_user_id = auth.uid());
 
 -- Room member policies
+drop policy if exists "Participants can view members in their rooms" on public.room_members;
 create policy "Participants can view members in their rooms"
   on public.room_members for select
   using (user_id = auth.uid() or public.is_room_member(room_id));
 
+drop policy if exists "Authenticated user can join as self" on public.room_members;
 create policy "Authenticated user can join as self"
   on public.room_members for insert
   with check (auth.uid() = user_id);
 
 -- Memory policies: ONLY owner, partner, or verified room participants can access!
+drop policy if exists "Authorized couple members can view memories" on public.memories;
 create policy "Authorized couple members can view memories"
   on public.memories for select
   using (
@@ -129,10 +145,12 @@ create policy "Authorized couple members can view memories"
     or public.is_room_member(room_id)
   );
 
+drop policy if exists "Authenticated user can save memory as owner" on public.memories;
 create policy "Authenticated user can save memory as owner"
   on public.memories for insert
   with check (auth.uid() = owner_user_id);
 
+drop policy if exists "Authorized couple members can update captions and favorites" on public.memories;
 create policy "Authorized couple members can update captions and favorites"
   on public.memories for update
   using (
@@ -146,6 +164,7 @@ create policy "Authorized couple members can update captions and favorites"
     or public.is_room_member(room_id)
   );
 
+drop policy if exists "Authorized couple members can delete memories" on public.memories;
 create policy "Authorized couple members can delete memories"
   on public.memories for delete
   using (
@@ -161,6 +180,7 @@ on conflict (id) do update set public = false;
 
 -- Storage RLS: paths are structured as `<owner_user_id>/<memory_id>/<filename>.png`
 -- or accessible if the user is owner/partner on a matching memory record.
+drop policy if exists "Authorized couple members can read memory images" on storage.objects;
 create policy "Authorized couple members can read memory images"
   on storage.objects for select
   using (
@@ -175,6 +195,7 @@ create policy "Authorized couple members can read memory images"
     )
   );
 
+drop policy if exists "Authenticated users can upload their own memory images" on storage.objects;
 create policy "Authenticated users can upload their own memory images"
   on storage.objects for insert
   with check (
@@ -182,6 +203,7 @@ create policy "Authenticated users can upload their own memory images"
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
+drop policy if exists "Authorized users can delete their own memory images" on storage.objects;
 create policy "Authorized users can delete their own memory images"
   on storage.objects for delete
   using (

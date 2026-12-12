@@ -1,11 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Socket } from "socket.io-client";
+import type { BoothSocketLike } from "@/lib/booth/realtimeTransport";
 import type { ParticipantRole } from "@/lib/types";
 
 interface UseWebRTCPeerOptions {
-  socket: Socket | null;
+  socket: BoothSocketLike | null;
   myRole: ParticipantRole | null;
   partnerConnected: boolean;
   localStream: MediaStream | null;

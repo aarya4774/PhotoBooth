@@ -69,21 +69,21 @@ export function CinematicFilmReveal({
     if (hasPlayedSequenceRef.current || !stripDataUrl) return;
     hasPlayedSequenceRef.current = true;
 
-    boothAudio.playPrinterMechanism(3.6);
+    boothAudio.playPrinterMechanism(4.2);
 
     const t1 = window.setTimeout(() => {
       setStage("emerging");
       boothAudio.playPaperEmergence(2.8);
-    }, 1350);
+    }, 2200);
 
     const t2 = window.setTimeout(() => {
       setStage("revealed");
       boothAudio.playCompletionChime();
-    }, 4750);
+    }, 5600);
 
     const t3 = window.setTimeout(() => {
       setStage("interactive");
-    }, 5650);
+    }, 6500);
 
     return () => {
       clearTimeout(t1);

@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
-import { io, type Socket } from "socket.io-client";
 import {
   ArrowRight,
   Camera,
@@ -19,6 +18,10 @@ import {
 } from "lucide-react";
 import { useWebRTCPeer } from "@/hooks/useWebRTCPeer";
 import { boothAudio } from "@/lib/audio";
+import {
+  createBoothTransport,
+  type BoothSocketLike,
+} from "@/lib/booth/realtimeTransport";
 import { ROOM_STATUS_COPY } from "@/lib/constants";
 import { captureFilteredVideoFrame, createPlaceholderCapture } from "@/lib/filters";
 import type {
@@ -64,7 +67,8 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
 
-  const [socket, setSocket] = useState<Socket | null>(null);
+  const [socket, setSocket] = useState<BoothSocketLike | null>(null);
+  const socketRef = useRef<BoothSocketLike | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
   const [myRole, setMyRole] = useState<ParticipantRole | null>(null);
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
@@ -192,7 +196,9 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
       setPermissionError(null);
       try {
         if (localStreamRef.current) {
-          localStreamRef.current.getTracks().forEach((t) => t.stop());
+          const prev = localStreamRef.current;
+          localStreamRef.current = null;
+          prev.getTracks().forEach((t) => t.stop());
         }
 
         const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -233,6 +239,20 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
         const activeId = activeTrack?.getSettings().deviceId || "";
         if (activeId) setSelectedDeviceId(activeId);
 
+        if (activeTrack) {
+          activeTrack.addEventListener("ended", () => {
+            if (localStreamRef.current !== stream) return;
+            setCameraEnabled(false);
+            setPermissionError(
+              "Camera stream interrupted. Tap Retry Camera to reconnect."
+            );
+            socketRef.current?.emit("presence:media", {
+              cameraEnabled: false,
+              streamActive: false,
+            });
+          });
+        }
+
         return stream;
       } catch (err) {
         const name = err instanceof DOMException ? err.name : "";
@@ -263,8 +283,11 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
     return () => {
       activeCountdownTimersRef.current.forEach((id) => clearTimeout(id));
       if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        const current = localStreamRef.current;
+        localStreamRef.current = null;
+        current.getTracks().forEach((t) => t.stop());
       }
+      socketRef.current?.disconnect();
       boothAudio.stopAmbientMusic();
     };
   }, []);
@@ -310,7 +333,7 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
     activeCountdownTimersRef.current = [];
   };
 
-  const performLocalCapture = useCallback((shotIndex: number, sock: Socket) => {
+  const performLocalCapture = useCallback((shotIndex: number, sock: BoothSocketLike) => {
     const snap = snapshotRef.current;
     const role = myRoleRef.current;
     if (!role) return;
@@ -350,7 +373,7 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
     });
   }, []);
 
-  const measureClockOffset = useCallback((sock: Socket) => {
+  const measureClockOffset = useCallback((sock: BoothSocketLike) => {
     const samples: { offset: number; rtt: number }[] = [];
     let count = 0;
 
@@ -400,19 +423,14 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
           ? window.sessionStorage.getItem(tabKey) || undefined
           : undefined;
 
-      const realtimeUrl = process.env.NEXT_PUBLIC_REALTIME_URL?.trim() || undefined;
-      const sock = io(realtimeUrl, {
-        path: "/socket.io",
-        transports: ["websocket", "polling"],
-        withCredentials: Boolean(realtimeUrl),
-      });
+      socketRef.current?.disconnect();
+      const sock = await createBoothTransport({ roomId, inviteToken });
+      socketRef.current = sock;
 
       sock.on("connect_error", () => {
         setJoining(false);
         setJoinError(
-          realtimeUrl
-            ? `Unable to connect to the live booth server at ${realtimeUrl}. Check that the realtime server is running.`
-            : "Unable to connect to the live Socket.IO server. On Vercel, configure NEXT_PUBLIC_REALTIME_URL."
+          "Unable to connect to the live booth server. Verify Supabase or Realtime configuration."
         );
         sock.disconnect();
       });
@@ -540,9 +558,13 @@ export function BoothRoom({ roomId, inviteToken }: BoothRoomProps) {
         clearCountdownTimers();
         setCountdownVisible(false);
       });
-    } catch {
+
+      sock.connect();
+    } catch (err) {
       setJoining(false);
-      setJoinError("Failed to connect to booth server.");
+      setJoinError(
+        err instanceof Error ? err.message : "Failed to connect to booth server."
+      );
     }
   };
 

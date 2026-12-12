@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 import { getRealtimeServerUrl, isRunningOnVercel } from "@/lib/realtimeConfig";
+import { isSupabaseAdminConfigured } from "@/lib/supabase/config";
+import {
+  getSupabaseRoomSnapshot,
+  getSupabaseRoomSummary,
+} from "@/lib/supabase/roomRepo";
 import { getRoomStore } from "@/server/roomStore";
 
 export async function GET(
@@ -29,11 +34,28 @@ export async function GET(
     }
   }
 
+  if (isSupabaseAdminConfigured()) {
+    const full = url.searchParams.get("full") === "1";
+    const participantId = url.searchParams.get("participantId") ?? "";
+    if (full) {
+      const res = await getSupabaseRoomSnapshot(roomId, invite, participantId);
+      if (!res.ok) {
+        return NextResponse.json({ error: res.error }, { status: res.code });
+      }
+      return NextResponse.json({ snapshot: res.snapshot });
+    }
+    const res = await getSupabaseRoomSummary(roomId, invite);
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error }, { status: res.code });
+    }
+    return NextResponse.json({ room: res.summary });
+  }
+
   if (isRunningOnVercel()) {
     return NextResponse.json(
       {
         error:
-          "Realtime Socket.IO backend is not configured. Set NEXT_PUBLIC_REALTIME_URL in Vercel Environment Variables.",
+          "Connect Supabase in Vercel Project Settings (or set NEXT_PUBLIC_REALTIME_URL) to enable live rooms.",
       },
       { status: 503 }
     );
